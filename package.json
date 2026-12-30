@@ -1,0 +1,70 @@
+{
+  "name": "apex-iptv-desktop",
+  "version": "1.0.0",
+  "description": "Apex IPTV — High-speed Desktop Player (Xtream Codes, Stalker STB, M3U, Direct URLs, XMLTV EPG, Multi-View & NSIS Windows Installer)",
+  "author": "jaivinderm",
+  "license": "MIT",
+  "main": "dist-node/electron/main.js",
+  "scripts": {
+    "dev:renderer": "vite",
+    "build:renderer": "vite build",
+    "build:node": "tsc -p tsconfig.node.json",
+    "build": "pnpm run build:renderer && pnpm run build:node",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "test": "vitest run",
+    "start": "pnpm run build && electron .",
+    "dist:win": "pnpm run build && electron-builder --win nsis --x64"
+  },
+  "build": {
+    "appId": "com.apex.iptv.desktop",
+    "productName": "Apex IPTV",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-node/**/*",
+      "build/icon.ico",
+      "build/icon.png",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Apex IPTV",
+      "uninstallDisplayName": "Apex IPTV"
+    }
+  },
+  "dependencies": {
+    "hls.js": "^1.5.18",
+    "lucide-react": "^0.511.0",
+    "mpegts.js": "^1.7.3",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.5.0",
+    "electron": "^35.2.0",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.3"
+  }
+}
