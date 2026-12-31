@@ -1,6 +1,14 @@
 import Hls from 'hls.js';
 import mpegts from 'mpegts.js';
 import React, { useEffect, useRef, useState } from 'react';
+import {
+  buildHlsConfig,
+  isHlsStreamUrl,
+  LIVE_STALL_TIMEOUT_MS,
+  nextHlsFatalRecoveryAction,
+  RECOVERY_RESET_HEALTHY_MS,
+  shouldTriggerStallReconnect
+} from '../../core/playbackUtils';
 import type { BufferProfile, MpvVideoSettings } from '../../core/types';
 
 interface VideoSurfaceProps {
@@ -45,6 +53,22 @@ export const VideoSurface: React.FC<VideoSurfaceProps> = ({
   const [compatFallback, setCompatFallback] = useState(false);
   const [errorBanner, setErrorBanner] = useState('');
 
+  // Keep latest callbacks & resume position across re-renders without tearing down playback.
+  const onProgressRef = useRef(onProgress);
+  const onStatusChangeRef = useRef(onStatusChange);
+  const onStallRetryRef = useRef(onStallRetry);
+  const onFatalErrorRef = useRef(onFatalError);
+  const resumePositionRef = useRef(startPositionSec);
+
+  onProgressRef.current = onProgress;
+  onStatusChangeRef.current = onStatusChange;
+  onStallRetryRef.current = onStallRetry;
+  onFatalErrorRef.current = onFatalError;
+
+  useEffect(() => {
+    resumePositionRef.current = startPositionSec;
+  }, [src, rawUrl, startPositionSec]);
+
   useEffect(() => {
     setCompatFallback(false);
     setErrorBanner('');
@@ -61,6 +85,12 @@ export const VideoSurface: React.FC<VideoSurfaceProps> = ({
     let mpegtsPlayer: mpegts.Player | null = null;
     let disposed = false;
     let stallTimer: number | null = null;
+    let lastObservedTime = -1;
+    let lastProgressAt = Date.now();
+    let healthySinceAt = 0;
+    let hlsNetworkRecoveries = 0;
+    let hlsMediaRecoveries = 0;
+    let hlsStallLoads = 0;
 
     const clearStallTimer = () => {
       if (stallTimer !== null) {
@@ -69,23 +99,59 @@ export const VideoSurface: React.FC<VideoSurfaceProps> = ({
       }
     };
 
+    const recordHealthyProgress = () => {
+      const now = Date.now();
+      lastProgressAt = now;
+      if (healthySinceAt === 0) {
+        healthySinceAt = now;
+      } else if (now - healthySinceAt >= RECOVERY_RESET_HEALTHY_MS) {
+        hlsNetworkRecoveries = 0;
+        hlsMediaRecoveries = 0;
+        hlsStallLoads = 0;
+      }
+    };
+
     const armStallTimer = () => {
       clearStallTimer();
-      if (!isLive || !onStallRetry) return;
+      if (!isLive || !onStallRetryRef.current || video.paused) return;
       stallTimer = window.setTimeout(() => {
-        if (!disposed && video.paused === false) {
-          onStatusChange?.({
+        stallTimer = null;
+        if (disposed) return;
+        const msSinceLastProgress = Date.now() - lastProgressAt;
+        if (
+          !shouldTriggerStallReconnect({
+            isLive,
+            paused: video.paused,
+            ended: video.ended,
+            readyState: video.readyState,
+            msSinceLastProgress,
+            stallTimeoutMs: LIVE_STALL_TIMEOUT_MS
+          })
+        ) {
+          return;
+        }
+        if (hls && hlsStallLoads < 1) {
+          hlsStallLoads += 1;
+          onStatusChangeRef.current?.({
             mode: useCompat ? 'compat' : 'direct',
-            note: 'Reconnecting stalled stream...',
+            note: 'Resyncing HLS buffer...',
             buffering: true
           });
-          onStallRetry();
+          hls.startLoad();
+          armStallTimer();
+          return;
         }
-      }, 6500);
+        onStatusChangeRef.current?.({
+          mode: useCompat ? 'compat' : 'direct',
+          note: 'Reconnecting stalled stream...',
+          buffering: true
+        });
+        onStallRetryRef.current?.();
+      }, LIVE_STALL_TIMEOUT_MS);
     };
 
     setErrorBanner('');
-    onStatusChange?.({
+    onStatusChangeRef.current?.({
       mode: useCompat ? 'compat' : 'direct',
       note: useCompat ? 'FFmpeg Compat Stream' : 'Direct Stream',
       buffering: true
@@ -93,8 +159,9 @@ export const VideoSurface: React.FC<VideoSurfaceProps> = ({
 
     const triggerCompatOrFail = (msg: string) => {
       if (disposed) return;
+      clearStallTimer();
       if (!useCompat && transcodeUrl) {
-        onStatusChange?.({
+        onStatusChangeRef.current?.({
           mode: 'compat',
           note: 'Switching to FFmpeg Compatibility Engine...',
           buffering: true
@@ -103,12 +170,12 @@ export const VideoSurface: React.FC<VideoSurfaceProps> = ({
         return;
       }
       setErrorBanner(msg);
-      onStatusChange?.({ mode: useCompat ? 'compat' : 'direct', note: msg, buffering: false });
-      onFatalError?.(msg);
+      onStatusChangeRef.current?.({ mode: useCompat ? 'compat' : 'direct', note: msg, buffering: false });
+      onFatalErrorRef.current?.(msg);
     };
 
     const lowerRaw = rawUrl.toLowerCase();
-    const isHls = !useCompat && /\.m3u8(\?|$)/i.test(lowerRaw);
+    const isHls = !useCompat && isHlsStreamUrl(lowerRaw);
     const isTs =
       !useCompat &&
       (/\.ts(\?|$)/i.test(lowerRaw) ||
@@ -117,18 +184,39 @@ export const VideoSurface: React.FC<VideoSurfaceProps> = ({
     const markPlaying = () => {
       if (disposed) return;
       clearStallTimer();
-      onStatusChange?.({
+      recordHealthyProgress();
+      onStatusChangeRef.current?.({
         mode: useCompat ? 'compat' : 'direct',
         note: useCompat ? 'Playing (FFmpeg Compat)' : 'Playing',
         buffering: false
       });
     };
 
+    const handleTimeUpdate = () => {
+      if (disposed) return;
+      if (Number.isFinite(video.currentTime)) {
+        if (!isLive && video.currentTime > 3) {
+          resumePositionRef.current = video.currentTime;
+        }
+        if (video.currentTime !== lastObservedTime) {
+          lastObservedTime = video.currentTime;
+          clearStallTimer();
+          recordHealthyProgress();
+        }
+        onProgressRef.current?.(video.currentTime, Number.isFinite(video.duration) ? video.duration : 0);
+      }
+    };
+
     video.onplaying = markPlaying;
+    video.oncanplay = markPlaying;
+    video.onpause = clearStallTimer;
+    video.onended = clearStallTimer;
+    video.ontimeupdate = handleTimeUpdate;
     video.onwaiting = () => {
-      if (!disposed) {
+      if (!disposed && !video.paused) {
+        healthySinceAt = 0;
         armStallTimer();
-        onStatusChange?.({
+        onStatusChangeRef.current?.({
           mode: useCompat ? 'compat' : 'direct',
           note: 'Buffering...',
           buffering: true
@@ -136,35 +224,57 @@ export const VideoSurface: React.FC<VideoSurfaceProps> = ({
       }
     };
 
-    const maxBufferLength = bufferProfile === 'anti_buffer' ? 45 : bufferProfile === 'balanced' ? 20 : 8;
-    const liveSyncCount = bufferProfile === 'anti_buffer' ? 4 : bufferProfile === 'balanced' ? 2 : 1;
     const stashKb = bufferProfile === 'anti_buffer' ? 512 : bufferProfile === 'balanced' ? 256 : 128;
 
     if (isHls && Hls.isSupported()) {
-      hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: isLive && bufferProfile === 'instant',
-        maxBufferLength,
-        liveSyncDurationCount: liveSyncCount,
-        backBufferLength: 30,
-        manifestLoadingMaxRetry: 4,
-        levelLoadingMaxRetry: 4
-      });
+      hls = new Hls(buildHlsConfig(isLive, bufferProfile));
       hls.loadSource(activeUrl);
       hls.attachMedia(video);
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        if (!isLive && startPositionSec > 3) video.currentTime = startPositionSec;
+        if (!isLive && resumePositionRef.current > 3) {
+          video.currentTime = resumePositionRef.current;
+        }
         void video.play().catch(() => undefined);
       });
       hls.on(Hls.Events.ERROR, (_ev, data) => {
-        if (data.fatal) {
-          triggerCompatOrFail(`HLS error (${data.details})`);
+        if (!data.fatal || disposed) return;
+        const action = nextHlsFatalRecoveryAction(data.type, hlsNetworkRecoveries, hlsMediaRecoveries);
+        if (action === 'startLoad') {
+          hlsNetworkRecoveries += 1;
+          healthySinceAt = 0;
+          onStatusChangeRef.current?.({
+            mode: 'direct',
+            note: 'Recovering HLS network stream...',
+            buffering: true
+          });
+          hls?.startLoad();
+          return;
         }
+        if (action === 'recoverMediaError') {
+          hlsMediaRecoveries += 1;
+          healthySinceAt = 0;
+          onStatusChangeRef.current?.({
+            mode: 'direct',
+            note: 'Recovering HLS media buffer...',
+            buffering: true
+          });
+          hls?.recoverMediaError();
+          return;
+        }
+        triggerCompatOrFail(`HLS error (${data.details})`);
       });
     } else if (isTs && mpegts.isSupported()) {
       mpegtsPlayer = mpegts.createPlayer(
         { type: 'mpegts', isLive, url: activeUrl },
-        { enableWorker: true, enableStashBuffer: true, stashInitialSize: stashKb }
+        {
+          enableWorker: true,
+          enableStashBuffer: true,
+          stashInitialSize: stashKb,
+          autoCleanupSourceBuffer: true,
+          autoCleanupMaxBackwardDuration: 30,
+          autoCleanupMinBackwardDuration: 15,
+          liveBufferLatencyChasing: false
+        }
       );
       mpegtsPlayer.attachMediaElement(video);
       mpegtsPlayer.load();
@@ -175,7 +285,9 @@ export const VideoSurface: React.FC<VideoSurfaceProps> = ({
     } else {
       video.src = activeUrl;
       video.onloadedmetadata = () => {
-        if (!isLive && !useCompat && startPositionSec > 3) video.currentTime = startPositionSec;
+        if (!isLive && !useCompat && resumePositionRef.current > 3) {
+          video.currentTime = resumePositionRef.current;
+        }
         void video.play().catch(() => undefined);
       };
       video.onerror = () => {
@@ -188,6 +300,10 @@ export const VideoSurface: React.FC<VideoSurfaceProps> = ({
       disposed = true;
       clearStallTimer();
       video.onplaying = null;
+      video.oncanplay = null;
+      video.onpause = null;
+      video.onended = null;
+      video.ontimeupdate = null;
       video.onwaiting = null;
       video.onloadedmetadata = null;
       video.onerror = null;
@@ -201,7 +317,7 @@ export const VideoSurface: React.FC<VideoSurfaceProps> = ({
         // ignore cleanup race
       }
     };
-  }, [activeUrl, rawUrl, isLive, useCompat, bufferProfile]);
+  }, [activeUrl, rawUrl, isLive, useCompat, bufferProfile, transcodeUrl]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -225,12 +341,6 @@ export const VideoSurface: React.FC<VideoSurfaceProps> = ({
         playsInline
         controls={false}
         style={{ objectFit, filter: filterCss }}
-        onTimeUpdate={(e) => {
-          const v = e.currentTarget;
-          if (onProgress && Number.isFinite(v.currentTime)) {
-            onProgress(v.currentTime, Number.isFinite(v.duration) ? v.duration : 0);
-          }
-        }}
       />
       {errorBanner && <div className="video-error-pill">{errorBanner}</div>}
     </div>

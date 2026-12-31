@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as https from 'node:https';
 import { URL } from 'node:url';
+import { isHlsStreamUrl } from './playbackUtils';
 
 interface RegisteredStream {
   targetUrl: string;
@@ -103,15 +104,14 @@ export class LocalStreamProxy {
       .map(([k, v]) => `${k}: ${v}`)
       .join('\r\n');
 
+    const reconnectArgs = isHlsStreamUrl(targetUrl)
+      ? ['-reconnect', '1', '-reconnect_delay_max', '5']
+      : ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5'];
+
     const args = [
       '-loglevel',
       'error',
-      '-reconnect',
-      '1',
-      '-reconnect_streamed',
-      '1',
-      '-reconnect_delay_max',
-      '5',
+      ...reconnectArgs,
       ...(headers['User-Agent'] ? ['-user_agent', headers['User-Agent']] : []),
       ...(headerLines ? ['-headers', `${headerLines}\r\n`] : []),
       '-i',

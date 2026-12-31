@@ -1260,10 +1260,16 @@ export const App: React.FC = () => {
             muted={muted}
             volume={volume}
             forceCompat={forceCompat}
+            bufferProfile={settings?.bufferProfile || 'instant'}
+            aspect={settings?.mpvVideo.aspect}
             videoTuning={settings?.mpvVideo}
             startPositionSec={resumePosSec}
             videoRefExternal={videoRef}
             onStatusChange={(st) => setPlayerStatusNote(st.note)}
+            onProgress={(p, d) => {
+              setPosSec(p);
+              setDurSec(d);
+            }}
           />
           <div className={`ipz-stage-controls ${!osdVisible ? 'osd-hidden' : ''}`}>
             <button className="icon-btn primary-pill" onClick={togglePlayPause}>
