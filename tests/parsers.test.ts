@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { isAdultLabel } from '../core/adultFilter';
+import { filterCategoriesByQuery } from '../core/mediaUtils';
 import { parseDirectStreams, parseM3uPlaylist } from '../core/m3uParser';
 import { buildStalkerCandidates, cleanStalkerCmd } from '../core/stalkerClient';
 import { isBlockedAdHostname } from '../core/streamProxy';
@@ -81,5 +82,13 @@ describe('zero-iptv parsers and protocol helpers', () => {
     expect(parseProviderInput('rtsp://cam.example.com/stream').type).toBe('direct');
     expect(isBlockedAdHostname('doubleclick.net')).toBe(true);
     expect(isBlockedAdHostname('cdn.example.com')).toBe(false);
+
+    const groups = [
+      { id: '1', playlistId: 'p1', title: 'UK Sports', kind: 'live' as const, isAdult: false },
+      { id: '2', playlistId: 'p1', title: 'US News', kind: 'live' as const, isAdult: false },
+      { id: '3', playlistId: 'p1', title: 'CA Sports', kind: 'live' as const, isAdult: false }
+    ];
+    expect(filterCategoriesByQuery(groups, '  sports ')).toHaveLength(2);
+    expect(filterCategoriesByQuery(groups, '')).toHaveLength(3);
   });
 });

@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import {
   categoryFilterKey,
+  filterCategoriesByQuery,
   filterCategoriesBySelection,
   groupFilterKindLabel,
   sortMediaItems,
@@ -107,6 +108,7 @@ export const App: React.FC = () => {
     };
   });
   const [filterModalKind, setFilterModalKind] = useState<ContentKind | null>(null);
+  const [filterModalSearch, setFilterModalSearch] = useState('');
   const [draftFilterKeys, setDraftFilterKeys] = useState<Set<string>>(new Set());
   const [draftFilterMode, setDraftFilterMode] = useState<GroupFilterMode>('include');
 
@@ -313,6 +315,7 @@ export const App: React.FC = () => {
 
   const openGroupFilterModal = (kind: ContentKind) => {
     const cfg = groupFilterByKind[kind];
+    setFilterModalSearch('');
     setDraftFilterKeys(new Set(cfg.keys));
     setDraftFilterMode(cfg.mode);
     setFilterModalKind(kind);
@@ -1307,17 +1310,41 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {filterModalKind && (
+      {filterModalKind && (() => {
+        const kindCats = summary.categories.filter((c) => c.kind === filterModalKind);
+        const visibleModalCats = filterCategoriesByQuery(kindCats, filterModalSearch);
+        const isSearching = filterModalSearch.trim().length > 0;
+        return (
         <div className="modal-backdrop" onClick={() => setFilterModalKind(null)}>
           <div className="modal-card modal-wide" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
               <div>
                 <strong>Filter {groupFilterKindLabel(filterModalKind)} Groups</strong>
-                <div className="muted small">Check groups to include or hide — no typing required</div>
+                <div className="muted small">
+                  Showing {visibleModalCats.length} of {kindCats.length} • {draftFilterKeys.size} checked
+                </div>
               </div>
               <button className="btn btn-sm" onClick={() => setFilterModalKind(null)}>
                 Close
               </button>
+            </div>
+            <div className="filter-modal-search">
+              <Search size={14} className="muted" />
+              <input
+                value={filterModalSearch}
+                onChange={(e) => setFilterModalSearch(e.target.value)}
+                placeholder="Type to search groups..."
+                autoFocus
+              />
+              {isSearching && (
+                <button
+                  className="icon-btn"
+                  onClick={() => setFilterModalSearch('')}
+                  title="Clear search"
+                >
+                  <X size={14} />
+                </button>
+              )}
             </div>
             <div className="filter-modal-toolbar">
               <div className="row-gap">
@@ -1338,46 +1365,63 @@ export const App: React.FC = () => {
                 <button
                   className="btn btn-xs"
                   onClick={() => {
-                    const list = summary.categories.filter((c) => c.kind === filterModalKind);
-                    setDraftFilterKeys(new Set(list.map((c) => categoryFilterKey(c))));
+                    setDraftFilterKeys((prev) => {
+                      const next = new Set(prev);
+                      for (const cat of visibleModalCats) next.add(categoryFilterKey(cat));
+                      return next;
+                    });
                   }}
                 >
-                  Select All
+                  {isSearching ? `Select Shown (${visibleModalCats.length})` : 'Select All'}
                 </button>
-                <button className="btn btn-xs" onClick={() => setDraftFilterKeys(new Set())}>
-                  Clear Checked
+                <button
+                  className="btn btn-xs"
+                  onClick={() => {
+                    if (!isSearching) {
+                      setDraftFilterKeys(new Set());
+                      return;
+                    }
+                    setDraftFilterKeys((prev) => {
+                      const next = new Set(prev);
+                      for (const cat of visibleModalCats) next.delete(categoryFilterKey(cat));
+                      return next;
+                    });
+                  }}
+                >
+                  {isSearching ? 'Clear Shown' : 'Clear Checked'}
                 </button>
               </div>
             </div>
             <div className="modal-list">
-              {summary.categories
-                .filter((c) => c.kind === filterModalKind)
-                .map((cat) => {
-                  const key = categoryFilterKey(cat);
-                  const checked = draftFilterKeys.has(key);
-                  return (
-                    <button
-                      key={key}
-                      className={`modal-list-row ${checked ? 'selected-row' : ''}`}
-                      onClick={() => {
-                        setDraftFilterKeys((prev) => {
-                          const next = new Set(prev);
-                          if (next.has(key)) next.delete(key);
-                          else next.add(key);
-                          return next;
-                        });
-                      }}
-                    >
-                      <span className="row-gap">
-                        <span className={`check-box-pill ${checked ? 'checked' : ''}`}>
-                          {checked && <Check size={12} />}
-                        </span>
-                        <span>{cat.title}</span>
+              {visibleModalCats.length === 0 && (
+                <div className="empty-pane-note">No groups match "{filterModalSearch.trim()}".</div>
+              )}
+              {visibleModalCats.map((cat) => {
+                const key = categoryFilterKey(cat);
+                const checked = draftFilterKeys.has(key);
+                return (
+                  <button
+                    key={key}
+                    className={`modal-list-row ${checked ? 'selected-row' : ''}`}
+                    onClick={() => {
+                      setDraftFilterKeys((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(key)) next.delete(key);
+                        else next.add(key);
+                        return next;
+                      });
+                    }}
+                  >
+                    <span className="row-gap">
+                      <span className={`check-box-pill ${checked ? 'checked' : ''}`}>
+                        {checked && <Check size={12} />}
                       </span>
-                      <span className="muted small">{cat.count}</span>
-                    </button>
-                  );
-                })}
+                      <span>{cat.title}</span>
+                    </span>
+                    <span className="muted small">{cat.count}</span>
+                  </button>
+                );
+              })}
             </div>
             <div className="filter-modal-footer">
               <button
@@ -1418,7 +1462,8 @@ export const App: React.FC = () => {
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {openSeriesItem && (
         <div className="modal-backdrop" onClick={() => setOpenSeriesItem(null)}>

@@ -84,6 +84,15 @@ export function sortMediaItems(items: MediaItem[], order: MediaSortOrder): Media
   return copy;
 }
 
+export function filterCategoriesByQuery<T extends Pick<MediaCategory, 'title'>>(
+  categories: T[],
+  query: string
+): T[] {
+  const clean = query.trim().toLowerCase();
+  if (!clean) return categories;
+  return categories.filter((c) => c.title.toLowerCase().includes(clean));
+}
+
 export function groupFilterKindLabel(kind: ContentKind): string {
   if (kind === 'vod') return 'Movies';
   if (kind === 'series') return 'Series';

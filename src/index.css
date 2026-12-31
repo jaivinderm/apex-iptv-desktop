@@ -1234,6 +1234,25 @@ textarea {
   color: #fbbf24 !important;
 }
 
+.filter-modal-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  background: rgb(var(--ipz-surface-0));
+  border: 1px solid rgb(var(--ipz-border) / var(--ipz-border-alpha));
+  border-radius: 8px;
+}
+
+.filter-modal-search input {
+  flex: 1;
+  border: none;
+  background: transparent;
+  outline: none;
+  font-size: 13px;
+  padding: 8px 0;
+}
+
 .filter-modal-toolbar,
 .filter-modal-footer {
   display: flex;
