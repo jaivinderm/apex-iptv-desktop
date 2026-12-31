@@ -282,7 +282,7 @@ function registerHandlers(): void {
       targetUrl = `${origin}/live/${u}/${p}/${item.id}.${ext}`;
     }
 
-    const registered = /^https?:\/\//i.test(targetUrl)
+    const registered = /^(?:https?|rtsp|rtmp|udp|mms):\/\//i.test(targetUrl)
       ? streamProxy.registerStream(targetUrl, headers)
       : { proxyUrl: targetUrl, transcodeUrl: targetUrl };
 

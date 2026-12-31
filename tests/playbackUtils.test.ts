@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildFfmpegTranscodeArgs,
   buildHlsConfig,
+  isDirectNonHttpStreamUrl,
   isHlsStreamUrl,
   LIVE_STALL_TIMEOUT_MS,
   nextHlsFatalRecoveryAction,
@@ -86,6 +88,32 @@ describe('playbackUtils', () => {
 
   it('detects HLS playlist URLs accurately for proxy/transcode options', () => {
     expect(isHlsStreamUrl('http://cdn.example.com/live/ch1.m3u8?token=abc')).toBe(true);
+    expect(isHlsStreamUrl('http://cdn.example.com/play?id=5&output=m3u8')).toBe(true);
     expect(isHlsStreamUrl('http://cdn.example.com/live/ch1.ts')).toBe(false);
+    expect(isDirectNonHttpStreamUrl('rtsp://cam.example.com/live')).toBe(true);
+    expect(isDirectNonHttpStreamUrl('https://cdn.example.com/live.ts')).toBe(false);
+  });
+
+  it('builds safe FFmpeg transcode args without duplicate User-Agent or invalid flags', () => {
+    const httpArgs = buildFfmpegTranscodeArgs('http://cdn.example.com/movie.mkv', {
+      'User-Agent': 'VLC/3.0',
+      Referer: 'http://cdn.example.com/'
+    });
+    expect(httpArgs).toContain('-reconnect_streamed');
+    expect(httpArgs).toContain('-user_agent');
+    expect(httpArgs).toContain('-sn');
+    expect(httpArgs).toContain('-dn');
+    expect(httpArgs).toContain('0:a:0?');
+    const headersArgIdx = httpArgs.indexOf('-headers');
+    expect(headersArgIdx).toBeGreaterThan(-1);
+    expect(httpArgs[headersArgIdx + 1]).not.toMatch(/User-Agent:/i);
+
+    const localArgs = buildFfmpegTranscodeArgs('C:\\Videos\\sample.mkv', { 'User-Agent': 'VLC/3.0' });
+    expect(localArgs).not.toContain('-reconnect');
+    expect(localArgs).not.toContain('-reconnect_streamed');
+
+    const rtspArgs = buildFfmpegTranscodeArgs('rtsp://cam.example.com/live', {});
+    expect(rtspArgs).toContain('-rtsp_transport');
+    expect(rtspArgs).not.toContain('-reconnect');
   });
 });

@@ -11,20 +11,38 @@ function findExistingExecutable(candidates: string[]): string {
   return '';
 }
 
+function findOnPath(exeName: string): string {
+  const pathEnv = process.env.PATH || '';
+  for (const dir of pathEnv.split(path.delimiter)) {
+    const trimmed = dir.trim();
+    if (!trimmed) continue;
+    const candidate = path.join(trimmed, exeName);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return '';
+}
+
 export function detectMediaBinaries(customMpv?: string, customFfmpeg?: string): {
   mpvPath: string;
   ffmpegPath: string;
 } {
   const ipzBin = 'C:\\Program Files\\IPTV Player Zero\\bin';
+  const localAppData = process.env.LOCALAPPDATA || '';
+  const userProfile = process.env.USERPROFILE || '';
   const mpvPath = findExistingExecutable([
     customMpv || '',
     path.join(ipzBin, 'mpv.exe'),
-    'C:\\ProgramData\\chocolatey\\bin\\mpv.exe'
+    'C:\\ProgramData\\chocolatey\\bin\\mpv.exe',
+    userProfile ? path.join(userProfile, 'scoop', 'shims', 'mpv.exe') : '',
+    findOnPath('mpv.exe')
   ]);
   const ffmpegPath = findExistingExecutable([
     customFfmpeg || '',
     path.join(ipzBin, 'ffmpeg.exe'),
-    'C:\\ProgramData\\chocolatey\\bin\\ffmpeg.exe'
+    'C:\\ProgramData\\chocolatey\\bin\\ffmpeg.exe',
+    userProfile ? path.join(userProfile, 'scoop', 'shims', 'ffmpeg.exe') : '',
+    localAppData ? path.join(localAppData, 'Microsoft', 'WinGet', 'Links', 'ffmpeg.exe') : '',
+    findOnPath('ffmpeg.exe')
   ]);
   return { mpvPath, ffmpegPath };
 }

@@ -14,4 +14,4 @@ pnpm run typecheck
 pnpm test
 pnpm run dist:win
 ```
-The Windows installer (`Apex IPTV Setup 1.0.1.exe`) is output under `release/`.
+The Windows installer (`Apex IPTV Setup 1.0.2.exe`) is output under `release/`.

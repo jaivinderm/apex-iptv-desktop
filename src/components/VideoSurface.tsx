@@ -3,6 +3,7 @@ import mpegts from 'mpegts.js';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   buildHlsConfig,
+  isDirectNonHttpStreamUrl,
   isHlsStreamUrl,
   LIVE_STALL_TIMEOUT_MS,
   nextHlsFatalRecoveryAction,
@@ -74,7 +75,8 @@ export const VideoSurface: React.FC<VideoSurfaceProps> = ({
     setErrorBanner('');
   }, [src, rawUrl, forceCompat]);
 
-  const useCompat = (forceCompat || compatFallback) && Boolean(transcodeUrl);
+  const directNonHttp = isDirectNonHttpStreamUrl(rawUrl);
+  const useCompat = (forceCompat || compatFallback || directNonHttp) && Boolean(transcodeUrl);
   const activeUrl = useCompat ? transcodeUrl! : src;
 
   useEffect(() => {
@@ -91,6 +93,7 @@ export const VideoSurface: React.FC<VideoSurfaceProps> = ({
     let hlsNetworkRecoveries = 0;
     let hlsMediaRecoveries = 0;
     let hlsStallLoads = 0;
+    const probeController = new AbortController();
 
     const clearStallTimer = () => {
       if (stallTimer !== null) {
@@ -160,7 +163,7 @@ export const VideoSurface: React.FC<VideoSurfaceProps> = ({
     const triggerCompatOrFail = (msg: string) => {
       if (disposed) return;
       clearStallTimer();
-      if (!useCompat && transcodeUrl) {
+      if (!useCompat && transcodeUrl && transcodeUrl !== activeUrl) {
         onStatusChangeRef.current?.({
           mode: 'compat',
           note: 'Switching to FFmpeg Compatibility Engine...',
@@ -173,13 +176,6 @@ export const VideoSurface: React.FC<VideoSurfaceProps> = ({
       onStatusChangeRef.current?.({ mode: useCompat ? 'compat' : 'direct', note: msg, buffering: false });
       onFatalErrorRef.current?.(msg);
     };
-
-    const lowerRaw = rawUrl.toLowerCase();
-    const isHls = !useCompat && isHlsStreamUrl(lowerRaw);
-    const isTs =
-      !useCompat &&
-      (/\.ts(\?|$)/i.test(lowerRaw) ||
-        (isLive && !isHls && !/\.(mp4|mkv|webm|avi|mov)(\?|$)/i.test(lowerRaw)));
 
     const markPlaying = () => {
       if (disposed) return;
@@ -226,78 +222,138 @@ export const VideoSurface: React.FC<VideoSurfaceProps> = ({
 
     const stashKb = bufferProfile === 'anti_buffer' ? 512 : bufferProfile === 'balanced' ? 256 : 128;
 
-    if (isHls && Hls.isSupported()) {
-      hls = new Hls(buildHlsConfig(isLive, bufferProfile));
-      hls.loadSource(activeUrl);
-      hls.attachMedia(video);
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        if (!isLive && resumePositionRef.current > 3) {
-          video.currentTime = resumePositionRef.current;
-        }
+    const startPlayback = (detectedKind: 'hls' | 'ts' | 'mp4' | 'unknown') => {
+      if (disposed) return;
+      const lowerRaw = rawUrl.toLowerCase();
+      const hasKnownContainerExt = /\.(m3u8|ts|mp4|mkv|webm|avi|mov)(\?|$)/i.test(lowerRaw);
+      const isHls = !useCompat && (isHlsStreamUrl(lowerRaw) || detectedKind === 'hls');
+      const isTs =
+        !useCompat &&
+        !isHls &&
+        (detectedKind === 'ts' ||
+          /\.ts(\?|$)/i.test(lowerRaw) ||
+          (isLive && !hasKnownContainerExt));
+
+      if (isHls && Hls.isSupported()) {
+        hls = new Hls(buildHlsConfig(isLive, bufferProfile));
+        hls.loadSource(activeUrl);
+        hls.attachMedia(video);
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          if (!isLive && resumePositionRef.current > 3) {
+            video.currentTime = resumePositionRef.current;
+          }
+          void video.play().catch(() => undefined);
+        });
+        hls.on(Hls.Events.ERROR, (_ev, data) => {
+          if (!data.fatal || disposed) return;
+          const action = nextHlsFatalRecoveryAction(data.type, hlsNetworkRecoveries, hlsMediaRecoveries);
+          if (action === 'startLoad') {
+            hlsNetworkRecoveries += 1;
+            healthySinceAt = 0;
+            onStatusChangeRef.current?.({
+              mode: 'direct',
+              note: 'Recovering HLS network stream...',
+              buffering: true
+            });
+            hls?.startLoad();
+            return;
+          }
+          if (action === 'recoverMediaError') {
+            hlsMediaRecoveries += 1;
+            healthySinceAt = 0;
+            onStatusChangeRef.current?.({
+              mode: 'direct',
+              note: 'Recovering HLS media buffer...',
+              buffering: true
+            });
+            hls?.recoverMediaError();
+            return;
+          }
+          triggerCompatOrFail(`HLS error (${data.details})`);
+        });
+      } else if (isTs && mpegts.isSupported()) {
+        mpegtsPlayer = mpegts.createPlayer(
+          { type: 'mpegts', isLive, url: activeUrl },
+          {
+            enableWorker: true,
+            enableStashBuffer: true,
+            stashInitialSize: stashKb,
+            autoCleanupSourceBuffer: true,
+            autoCleanupMaxBackwardDuration: 30,
+            autoCleanupMinBackwardDuration: 15,
+            liveBufferLatencyChasing: false
+          }
+        );
+        mpegtsPlayer.attachMediaElement(video);
+        mpegtsPlayer.load();
+        void Promise.resolve(mpegtsPlayer.play()).catch(() => undefined);
+        mpegtsPlayer.on(mpegts.Events.ERROR, (errType: string, detail: string) => {
+          triggerCompatOrFail(`MPEG-TS error (${errType}: ${detail})`);
+        });
+      } else {
+        video.src = activeUrl;
+        video.onloadedmetadata = () => {
+          if (!isLive && !useCompat && resumePositionRef.current > 3) {
+            video.currentTime = resumePositionRef.current;
+          }
+          void video.play().catch(() => undefined);
+        };
+        video.onerror = () => {
+          void (async () => {
+            if (useCompat && activeUrl.startsWith('http')) {
+              const errProbeController = new AbortController();
+              const timer = window.setTimeout(() => errProbeController.abort(), 1500);
+              try {
+                const probe = await fetch(activeUrl, { method: 'GET', signal: errProbeController.signal });
+                if (!probe.ok) {
+                  const errText = (await probe.text()).trim();
+                  if (errText) {
+                    triggerCompatOrFail(`Compat error (${errText.slice(0, 110)}) — try External MPV`);
+                    return;
+                  }
+                } else {
+                  errProbeController.abort();
+                }
+              } catch {
+                // fall back to standard message
+              } finally {
+                window.clearTimeout(timer);
+              }
+            }
+            triggerCompatOrFail('Stream codec/container error — try External MPV');
+          })();
+        };
         void video.play().catch(() => undefined);
-      });
-      hls.on(Hls.Events.ERROR, (_ev, data) => {
-        if (!data.fatal || disposed) return;
-        const action = nextHlsFatalRecoveryAction(data.type, hlsNetworkRecoveries, hlsMediaRecoveries);
-        if (action === 'startLoad') {
-          hlsNetworkRecoveries += 1;
-          healthySinceAt = 0;
-          onStatusChangeRef.current?.({
-            mode: 'direct',
-            note: 'Recovering HLS network stream...',
-            buffering: true
-          });
-          hls?.startLoad();
-          return;
-        }
-        if (action === 'recoverMediaError') {
-          hlsMediaRecoveries += 1;
-          healthySinceAt = 0;
-          onStatusChangeRef.current?.({
-            mode: 'direct',
-            note: 'Recovering HLS media buffer...',
-            buffering: true
-          });
-          hls?.recoverMediaError();
-          return;
-        }
-        triggerCompatOrFail(`HLS error (${data.details})`);
-      });
-    } else if (isTs && mpegts.isSupported()) {
-      mpegtsPlayer = mpegts.createPlayer(
-        { type: 'mpegts', isLive, url: activeUrl },
-        {
-          enableWorker: true,
-          enableStashBuffer: true,
-          stashInitialSize: stashKb,
-          autoCleanupSourceBuffer: true,
-          autoCleanupMaxBackwardDuration: 30,
-          autoCleanupMinBackwardDuration: 15,
-          liveBufferLatencyChasing: false
-        }
-      );
-      mpegtsPlayer.attachMediaElement(video);
-      mpegtsPlayer.load();
-      void Promise.resolve(mpegtsPlayer.play()).catch(() => undefined);
-      mpegtsPlayer.on(mpegts.Events.ERROR, (errType: string, detail: string) => {
-        triggerCompatOrFail(`MPEG-TS error (${errType}: ${detail})`);
-      });
+      }
+    };
+
+    const lowerRaw = rawUrl.toLowerCase();
+    const needsProbe =
+      !useCompat &&
+      /^http:\/\/127\.0\.0\.1:\d+\/stream\?/i.test(activeUrl) &&
+      !isHlsStreamUrl(lowerRaw) &&
+      !/\.(ts|mp4|mkv|webm|avi|mov)(\?|$)/i.test(lowerRaw);
+
+    if (needsProbe) {
+      const probeUrl = activeUrl.replace('/stream?', '/probe?');
+      const timeoutId = window.setTimeout(() => probeController.abort(), 2500);
+      fetch(probeUrl, { signal: probeController.signal })
+        .then((r) => (r.ok ? (r.json() as Promise<{ kind?: 'hls' | 'ts' | 'mp4' | 'unknown' }>) : null))
+        .then((data) => {
+          window.clearTimeout(timeoutId);
+          startPlayback(data?.kind || 'unknown');
+        })
+        .catch(() => {
+          window.clearTimeout(timeoutId);
+          startPlayback('unknown');
+        });
     } else {
-      video.src = activeUrl;
-      video.onloadedmetadata = () => {
-        if (!isLive && !useCompat && resumePositionRef.current > 3) {
-          video.currentTime = resumePositionRef.current;
-        }
-        void video.play().catch(() => undefined);
-      };
-      video.onerror = () => {
-        triggerCompatOrFail('Stream codec/container error — try External MPV');
-      };
-      void video.play().catch(() => undefined);
+      startPlayback('unknown');
     }
 
     return () => {
       disposed = true;
+      probeController.abort();
       clearStallTimer();
       video.onplaying = null;
       video.oncanplay = null;

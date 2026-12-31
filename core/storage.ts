@@ -72,7 +72,7 @@ export class ZeroStorage {
       hideAdultContent: true,
       parentalPin: '',
       epgWindowHours: 3,
-      xtreamOutput: 'ts',
+      xtreamOutput: 'm3u8',
       mpvPath: detected.mpvPath,
       ffmpegPath: detected.ffmpegPath,
       recordingsDir: path.join(os.homedir(), 'Videos', 'ApexIPTVRecordings'),
