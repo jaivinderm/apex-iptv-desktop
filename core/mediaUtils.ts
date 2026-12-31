@@ -93,6 +93,15 @@ export function filterCategoriesByQuery<T extends Pick<MediaCategory, 'title'>>(
   return categories.filter((c) => c.title.toLowerCase().includes(clean));
 }
 
+export function itemFilterScopeKey(
+  kind: ContentKind,
+  category: { id: string; playlistId?: string },
+  specialFilter: 'none' | 'favorites' | 'recent' | 'continue' = 'none'
+): string {
+  if (specialFilter !== 'none') return `special:${specialFilter}:${kind}`;
+  return `${category.playlistId || '*'}:${kind}:${category.id || '*'}`;
+}
+
 export function itemFilterKey(item: Pick<MediaItem, 'playlistId' | 'kind' | 'id'>): string {
   return `${item.playlistId}:${item.kind}:${item.id}`;
 }

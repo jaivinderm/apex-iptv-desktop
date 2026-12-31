@@ -36,6 +36,7 @@ import {
   filterItemsBySelection,
   groupFilterKindLabel,
   itemFilterKey,
+  itemFilterScopeKey,
   sortMediaItems,
   type GroupFilterMode
 } from '../core/mediaUtils';
@@ -115,23 +116,20 @@ export const App: React.FC = () => {
   const [draftFilterKeys, setDraftFilterKeys] = useState<Set<string>>(new Set());
   const [draftFilterMode, setDraftFilterMode] = useState<GroupFilterMode>('include');
 
-  // Selectable Channel / Media Item Filters per tab (saved locally)
-  const [itemFilterByKind, setItemFilterByKind] = useState<
-    Record<ContentKind, { mode: GroupFilterMode; keys: string[] }>
+  // Selectable Channel / Media Item Filters per group (saved locally)
+  const [itemFilterByScope, setItemFilterByScope] = useState<
+    Record<string, { mode: GroupFilterMode; keys: string[] }>
   >(() => {
     try {
-      const raw = localStorage.getItem('zero_desktop_item_filters');
+      const raw = localStorage.getItem('zero_desktop_item_filters_v2');
       if (raw) return JSON.parse(raw);
     } catch {
       // ignore malformed saved filter
     }
-    return {
-      live: { mode: 'include', keys: [] },
-      vod: { mode: 'include', keys: [] },
-      series: { mode: 'include', keys: [] }
-    };
+    return {};
   });
   const [itemFilterModalKind, setItemFilterModalKind] = useState<ContentKind | null>(null);
+  const [itemFilterModalScope, setItemFilterModalScope] = useState<string>('');
   const [itemFilterModalSearch, setItemFilterModalSearch] = useState('');
   const [itemFilterModalPool, setItemFilterModalPool] = useState<MediaItem[]>([]);
   const [draftItemFilterKeys, setDraftItemFilterKeys] = useState<Set<string>>(new Set());
@@ -220,11 +218,11 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     try {
-      localStorage.setItem('zero_desktop_item_filters', JSON.stringify(itemFilterByKind));
+      localStorage.setItem('zero_desktop_item_filters_v2', JSON.stringify(itemFilterByScope));
     } catch {
       // ignore storage quota errors
     }
-  }, [itemFilterByKind]);
+  }, [itemFilterByScope]);
 
   const wakeOsd = useCallback(() => {
     setOsdVisible(true);
@@ -295,7 +293,8 @@ export const App: React.FC = () => {
     const q = browseSearch.trim().toLowerCase();
 
     const kind: ContentKind = tab === 'vod' ? 'vod' : tab === 'series' ? 'series' : 'live';
-    const activeItemCfg = itemFilterByKind[kind];
+    const scopeKey = itemFilterScopeKey(kind, selectedCategory, specialFilter);
+    const activeItemCfg = itemFilterByScope[scopeKey] || { mode: 'include' as GroupFilterMode, keys: [] };
 
     if (specialFilter !== 'none') {
       const source =
@@ -331,7 +330,7 @@ export const App: React.FC = () => {
         limit: browseLimit
       })
       .then(setBrowseResult);
-  }, [tab, selectedCategory, specialFilter, browseSearch, browseLimit, sortOrderByKind, itemFilterByKind, summary, favorites, recentlyWatched, continueWatching, settings?.hideAdultContent]);
+  }, [tab, selectedCategory, specialFilter, browseSearch, browseLimit, sortOrderByKind, itemFilterByScope, summary, favorites, recentlyWatched, continueWatching, settings?.hideAdultContent]);
 
   useEffect(() => {
     if (tab === 'recordings') {
@@ -347,7 +346,8 @@ export const App: React.FC = () => {
   }, [summary.categories, activeKind]);
 
   const activeFilterConfig = groupFilterByKind[activeKind];
-  const activeItemFilterConfig = itemFilterByKind[activeKind];
+  const activeItemScopeKey = itemFilterScopeKey(activeKind, selectedCategory, specialFilter);
+  const activeItemFilterConfig = itemFilterByScope[activeItemScopeKey] || { mode: 'include' as GroupFilterMode, keys: [] };
   const visibleCategories = useMemo<CategorySummary[]>(() => {
     return filterCategoriesBySelection(
       activeCategories,
@@ -365,8 +365,10 @@ export const App: React.FC = () => {
   };
 
   const openItemFilterModal = async (kind: ContentKind) => {
-    const cfg = itemFilterByKind[kind];
+    const scopeKey = itemFilterScopeKey(kind, selectedCategory, specialFilter);
+    const cfg = itemFilterByScope[scopeKey] || { mode: 'include' as GroupFilterMode, keys: [] };
     setItemFilterModalSearch('');
+    setItemFilterModalScope(scopeKey);
     setDraftItemFilterKeys(new Set(cfg.keys));
     setDraftItemFilterMode(cfg.mode);
     if (specialFilter !== 'none') {
@@ -1677,9 +1679,9 @@ export const App: React.FC = () => {
               <button
                 className="btn btn-sm"
                 onClick={() => {
-                  setItemFilterByKind((prev) => ({
+                  setItemFilterByScope((prev) => ({
                     ...prev,
-                    [itemFilterModalKind]: { mode: 'include', keys: [] }
+                    [itemFilterModalScope]: { mode: 'include', keys: [] }
                   }));
                   setItemFilterModalKind(null);
                 }}
@@ -1689,9 +1691,9 @@ export const App: React.FC = () => {
               <button
                 className="btn btn-sm btn-primary"
                 onClick={() => {
-                  setItemFilterByKind((prev) => ({
+                  setItemFilterByScope((prev) => ({
                     ...prev,
-                    [itemFilterModalKind]: {
+                    [itemFilterModalScope]: {
                       mode: draftItemFilterMode,
                       keys: Array.from(draftItemFilterKeys)
                     }
