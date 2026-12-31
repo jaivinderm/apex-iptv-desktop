@@ -222,6 +222,8 @@ function registerHandlers(): void {
         categoryPlaylistId?: string;
         search?: string;
         sortBy?: MediaSortOrder;
+        itemFilterMode?: 'include' | 'exclude';
+        itemFilterKeys?: string[];
         offset?: number;
         limit?: number;
       }

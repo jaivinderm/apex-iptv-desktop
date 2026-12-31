@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { isAdultLabel } from '../core/adultFilter';
-import { filterCategoriesByQuery } from '../core/mediaUtils';
+import { filterCategoriesByQuery, filterItemsByQuery, filterItemsBySelection, itemFilterKey } from '../core/mediaUtils';
 import { parseDirectStreams, parseM3uPlaylist } from '../core/m3uParser';
 import { buildStalkerCandidates, cleanStalkerCmd } from '../core/stalkerClient';
 import { isBlockedAdHostname } from '../core/streamProxy';
@@ -90,5 +90,15 @@ describe('zero-iptv parsers and protocol helpers', () => {
     ];
     expect(filterCategoriesByQuery(groups, '  sports ')).toHaveLength(2);
     expect(filterCategoriesByQuery(groups, '')).toHaveLength(3);
+
+    const channels = [
+      { id: '10', playlistId: 'p1', kind: 'live' as const, title: 'BBC One', categoryName: 'UK' },
+      { id: '11', playlistId: 'p1', kind: 'live' as const, title: 'Sky Sports', categoryName: 'UK Sports' },
+      { id: '12', playlistId: 'p1', kind: 'live' as const, title: 'CNN', categoryName: 'US News' }
+    ];
+    expect(filterItemsByQuery(channels, 'uk')).toHaveLength(2);
+    const chosen = new Set([itemFilterKey(channels[0]), itemFilterKey(channels[2])]);
+    expect(filterItemsBySelection(channels, chosen, 'include').map((c) => c.id)).toEqual(['10', '12']);
+    expect(filterItemsBySelection(channels, chosen, 'exclude').map((c) => c.id)).toEqual(['11']);
   });
 });

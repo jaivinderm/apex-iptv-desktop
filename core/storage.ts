@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { sortMediaItems } from './mediaUtils';
+import { itemFilterKey, sortMediaItems, type GroupFilterMode } from './mediaUtils';
 import { detectMediaBinaries } from './mpvBridge';
 import type {
   AppSettings,
@@ -202,12 +202,16 @@ export class ZeroStorage {
       categoryPlaylistId?: string;
       search?: string;
       sortBy?: MediaSortOrder;
+      itemFilterMode?: GroupFilterMode;
+      itemFilterKeys?: string[];
       hideAdult: boolean;
       offset?: number;
       limit?: number;
     }
   ): { total: number; items: MediaItem[] } {
     const q = (opts.search || '').trim().toLowerCase();
+    const filterSet = opts.itemFilterKeys?.length ? new Set(opts.itemFilterKeys) : null;
+    const filterMode: GroupFilterMode = opts.itemFilterMode === 'exclude' ? 'exclude' : 'include';
     const matched: MediaItem[] = [];
 
     for (const pid of playlistIds) {
@@ -217,6 +221,10 @@ export class ZeroStorage {
         if (item.kind !== opts.kind) continue;
         if (opts.hideAdult && item.isAdult) continue;
         if (opts.categoryId && opts.categoryId !== '*' && item.categoryId !== opts.categoryId) continue;
+        if (filterSet) {
+          const matchesKey = filterSet.has(itemFilterKey(item));
+          if (filterMode === 'include' ? !matchesKey : matchesKey) continue;
+        }
         if (
           q &&
           !item.title.toLowerCase().includes(q) &&
@@ -230,7 +238,7 @@ export class ZeroStorage {
 
     const sorted = opts.sortBy && opts.sortBy !== 'default' ? sortMediaItems(matched, opts.sortBy) : matched;
     const start = Math.max(0, opts.offset ?? 0);
-    const lim = Math.min(400, Math.max(1, opts.limit ?? 250));
+    const lim = Math.min(2000, Math.max(1, opts.limit ?? 250));
     return {
       total: sorted.length,
       items: sorted.slice(start, start + lim)

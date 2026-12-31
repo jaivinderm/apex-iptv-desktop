@@ -93,6 +93,35 @@ export function filterCategoriesByQuery<T extends Pick<MediaCategory, 'title'>>(
   return categories.filter((c) => c.title.toLowerCase().includes(clean));
 }
 
+export function itemFilterKey(item: Pick<MediaItem, 'playlistId' | 'kind' | 'id'>): string {
+  return `${item.playlistId}:${item.kind}:${item.id}`;
+}
+
+export function filterItemsByQuery<T extends Pick<MediaItem, 'title' | 'categoryName'>>(
+  items: T[],
+  query: string
+): T[] {
+  const clean = query.trim().toLowerCase();
+  if (!clean) return items;
+  return items.filter(
+    (item) =>
+      item.title.toLowerCase().includes(clean) ||
+      (item.categoryName || '').toLowerCase().includes(clean)
+  );
+}
+
+export function filterItemsBySelection<T extends Pick<MediaItem, 'playlistId' | 'kind' | 'id'>>(
+  items: T[],
+  selectedKeys: Set<string>,
+  mode: GroupFilterMode
+): T[] {
+  if (selectedKeys.size === 0) return items;
+  return items.filter((item) => {
+    const matches = selectedKeys.has(itemFilterKey(item));
+    return mode === 'include' ? matches : !matches;
+  });
+}
+
 export function groupFilterKindLabel(kind: ContentKind): string {
   if (kind === 'vod') return 'Movies';
   if (kind === 'series') return 'Series';

@@ -32,7 +32,10 @@ import {
   categoryFilterKey,
   filterCategoriesByQuery,
   filterCategoriesBySelection,
+  filterItemsByQuery,
+  filterItemsBySelection,
   groupFilterKindLabel,
+  itemFilterKey,
   sortMediaItems,
   type GroupFilterMode
 } from '../core/mediaUtils';
@@ -111,6 +114,28 @@ export const App: React.FC = () => {
   const [filterModalSearch, setFilterModalSearch] = useState('');
   const [draftFilterKeys, setDraftFilterKeys] = useState<Set<string>>(new Set());
   const [draftFilterMode, setDraftFilterMode] = useState<GroupFilterMode>('include');
+
+  // Selectable Channel / Media Item Filters per tab (saved locally)
+  const [itemFilterByKind, setItemFilterByKind] = useState<
+    Record<ContentKind, { mode: GroupFilterMode; keys: string[] }>
+  >(() => {
+    try {
+      const raw = localStorage.getItem('zero_desktop_item_filters');
+      if (raw) return JSON.parse(raw);
+    } catch {
+      // ignore malformed saved filter
+    }
+    return {
+      live: { mode: 'include', keys: [] },
+      vod: { mode: 'include', keys: [] },
+      series: { mode: 'include', keys: [] }
+    };
+  });
+  const [itemFilterModalKind, setItemFilterModalKind] = useState<ContentKind | null>(null);
+  const [itemFilterModalSearch, setItemFilterModalSearch] = useState('');
+  const [itemFilterModalPool, setItemFilterModalPool] = useState<MediaItem[]>([]);
+  const [draftItemFilterKeys, setDraftItemFilterKeys] = useState<Set<string>>(new Set());
+  const [draftItemFilterMode, setDraftItemFilterMode] = useState<GroupFilterMode>('include');
 
   const [epgPrograms, setEpgPrograms] = useState<EpgProgram[]>([]);
   const [favorites, setFavorites] = useState<MediaItem[]>([]);
@@ -193,6 +218,14 @@ export const App: React.FC = () => {
     }
   }, [groupFilterByKind]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem('zero_desktop_item_filters', JSON.stringify(itemFilterByKind));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [itemFilterByKind]);
+
   const wakeOsd = useCallback(() => {
     setOsdVisible(true);
     if (osdTimerRef.current !== null) {
@@ -261,6 +294,9 @@ export const App: React.FC = () => {
     const hideAdult = settings?.hideAdultContent ?? true;
     const q = browseSearch.trim().toLowerCase();
 
+    const kind: ContentKind = tab === 'vod' ? 'vod' : tab === 'series' ? 'series' : 'live';
+    const activeItemCfg = itemFilterByKind[kind];
+
     if (specialFilter !== 'none') {
       const source =
         specialFilter === 'favorites'
@@ -268,15 +304,19 @@ export const App: React.FC = () => {
           : specialFilter === 'recent'
             ? recentlyWatched
             : continueWatching.map((c) => c.item);
-      const filtered = source.filter(
+      const baseFiltered = source.filter(
         (i) => (!hideAdult || !i.isAdult) && (!q || i.title.toLowerCase().includes(q))
+      );
+      const filtered = filterItemsBySelection(
+        baseFiltered,
+        new Set(activeItemCfg.keys),
+        activeItemCfg.mode
       );
       const sortBy = tab === 'vod' || tab === 'series' ? sortOrderByKind[tab] : 'default';
       setBrowseResult({ total: filtered.length, items: sortMediaItems(filtered, sortBy) });
       return;
     }
 
-    const kind: ContentKind = tab === 'vod' ? 'vod' : tab === 'series' ? 'series' : 'live';
     const sortBy: MediaSortOrder = tab === 'vod' || tab === 'series' ? sortOrderByKind[tab] : 'default';
     void window.zeroApi
       .queryItems({
@@ -285,11 +325,13 @@ export const App: React.FC = () => {
         categoryPlaylistId: selectedCategory.playlistId,
         search: browseSearch,
         sortBy,
+        itemFilterMode: activeItemCfg.mode,
+        itemFilterKeys: activeItemCfg.keys,
         offset: 0,
         limit: browseLimit
       })
       .then(setBrowseResult);
-  }, [tab, selectedCategory, specialFilter, browseSearch, browseLimit, sortOrderByKind, summary, favorites, recentlyWatched, continueWatching, settings?.hideAdultContent]);
+  }, [tab, selectedCategory, specialFilter, browseSearch, browseLimit, sortOrderByKind, itemFilterByKind, summary, favorites, recentlyWatched, continueWatching, settings?.hideAdultContent]);
 
   useEffect(() => {
     if (tab === 'recordings') {
@@ -305,6 +347,7 @@ export const App: React.FC = () => {
   }, [summary.categories, activeKind]);
 
   const activeFilterConfig = groupFilterByKind[activeKind];
+  const activeItemFilterConfig = itemFilterByKind[activeKind];
   const visibleCategories = useMemo<CategorySummary[]>(() => {
     return filterCategoriesBySelection(
       activeCategories,
@@ -319,6 +362,35 @@ export const App: React.FC = () => {
     setDraftFilterKeys(new Set(cfg.keys));
     setDraftFilterMode(cfg.mode);
     setFilterModalKind(kind);
+  };
+
+  const openItemFilterModal = async (kind: ContentKind) => {
+    const cfg = itemFilterByKind[kind];
+    setItemFilterModalSearch('');
+    setDraftItemFilterKeys(new Set(cfg.keys));
+    setDraftItemFilterMode(cfg.mode);
+    if (specialFilter !== 'none') {
+      const source =
+        specialFilter === 'favorites'
+          ? favorites
+          : specialFilter === 'recent'
+            ? recentlyWatched
+            : continueWatching.map((c) => c.item);
+      setItemFilterModalPool(source);
+      setItemFilterModalKind(kind);
+      return;
+    }
+    const res = await window.zeroApi.queryItems({
+      kind,
+      categoryId: selectedCategory.id,
+      categoryPlaylistId: selectedCategory.playlistId,
+      search: browseSearch,
+      sortBy: kind === 'vod' || kind === 'series' ? sortOrderByKind[kind] : 'default',
+      offset: 0,
+      limit: 2000
+    });
+    setItemFilterModalPool(res.items);
+    setItemFilterModalKind(kind);
   };
 
   const nowSec = Math.floor(Date.now() / 1000);
@@ -634,12 +706,25 @@ export const App: React.FC = () => {
 
             {/* Pane 2: Channels List */}
             <section className="ipz-pane-channels">
+              <div className="ipz-pane-header">
+                <span>Channels ({browseResult.total.toLocaleString()})</span>
+                <button
+                  className={`btn btn-xs ${activeItemFilterConfig.keys.length > 0 ? 'btn-primary' : ''}`}
+                  onClick={() => void openItemFilterModal('live')}
+                  title="Select which channels to show"
+                >
+                  <Filter size={11} />{' '}
+                  {activeItemFilterConfig.keys.length > 0
+                    ? `Filter (${activeItemFilterConfig.keys.length})`
+                    : 'Filter'}
+                </button>
+              </div>
               <div className="ipz-ch-search-bar">
                 <Search size={13} className="muted" />
                 <input
                   value={browseSearch}
                   onChange={(e) => setBrowseSearch(e.target.value)}
-                  placeholder={`Filter (${browseResult.total.toLocaleString()})...`}
+                  placeholder={`Search (${browseResult.total.toLocaleString()})...`}
                 />
               </div>
 
@@ -1000,6 +1085,16 @@ export const App: React.FC = () => {
                     <option value="rating">Best Rating</option>
                     <option value="title">Title (A-Z)</option>
                   </select>
+                  <button
+                    className={`btn btn-xs ${activeItemFilterConfig.keys.length > 0 ? 'btn-primary' : ''}`}
+                    onClick={() => void openItemFilterModal(tab)}
+                    title={`Select which ${tab === 'vod' ? 'movies' : 'series'} to show`}
+                  >
+                    <Filter size={11} />{' '}
+                    {activeItemFilterConfig.keys.length > 0
+                      ? `Filter (${activeItemFilterConfig.keys.length})`
+                      : 'Filter'}
+                  </button>
                 </div>
                 {currentStream && (
                   <button className="btn btn-sm btn-primary" onClick={() => setPlayerExpanded(true)}>
@@ -1455,6 +1550,153 @@ export const App: React.FC = () => {
                     setSelectedCategory({ id: firstMatch.id, playlistId: firstMatch.playlistId });
                   }
                   setFilterModalKind(null);
+                }}
+              >
+                Apply Filter
+              </button>
+            </div>
+          </div>
+        </div>
+        );
+      })()}
+
+      {itemFilterModalKind && (() => {
+        const visibleModalItems = filterItemsByQuery(itemFilterModalPool, itemFilterModalSearch);
+        const isSearchingItems = itemFilterModalSearch.trim().length > 0;
+        const itemLabel = itemFilterModalKind === 'vod' ? 'Movies' : itemFilterModalKind === 'series' ? 'Series' : 'Channels';
+        return (
+        <div className="modal-backdrop" onClick={() => setItemFilterModalKind(null)}>
+          <div className="modal-card modal-wide" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <div>
+                <strong>Filter {itemLabel}</strong>
+                <div className="muted small">
+                  Showing {visibleModalItems.length} of {itemFilterModalPool.length} • {draftItemFilterKeys.size} checked
+                </div>
+              </div>
+              <button className="btn btn-sm" onClick={() => setItemFilterModalKind(null)}>
+                Close
+              </button>
+            </div>
+            <div className="filter-modal-search">
+              <Search size={14} className="muted" />
+              <input
+                value={itemFilterModalSearch}
+                onChange={(e) => setItemFilterModalSearch(e.target.value)}
+                placeholder={`Type to search ${itemLabel.toLowerCase()}...`}
+                autoFocus
+              />
+              {isSearchingItems && (
+                <button
+                  className="icon-btn"
+                  onClick={() => setItemFilterModalSearch('')}
+                  title="Clear search"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+            <div className="filter-modal-toolbar">
+              <div className="row-gap">
+                <button
+                  className={`btn btn-xs ${draftItemFilterMode === 'include' ? 'btn-primary' : ''}`}
+                  onClick={() => setDraftItemFilterMode('include')}
+                >
+                  Only Show Checked
+                </button>
+                <button
+                  className={`btn btn-xs ${draftItemFilterMode === 'exclude' ? 'btn-primary' : ''}`}
+                  onClick={() => setDraftItemFilterMode('exclude')}
+                >
+                  Hide Checked
+                </button>
+              </div>
+              <div className="row-gap">
+                <button
+                  className="btn btn-xs"
+                  onClick={() => {
+                    setDraftItemFilterKeys((prev) => {
+                      const next = new Set(prev);
+                      for (const item of visibleModalItems) next.add(itemFilterKey(item));
+                      return next;
+                    });
+                  }}
+                >
+                  {isSearchingItems ? `Select Shown (${visibleModalItems.length})` : 'Select All'}
+                </button>
+                <button
+                  className="btn btn-xs"
+                  onClick={() => {
+                    if (!isSearchingItems) {
+                      setDraftItemFilterKeys(new Set());
+                      return;
+                    }
+                    setDraftItemFilterKeys((prev) => {
+                      const next = new Set(prev);
+                      for (const item of visibleModalItems) next.delete(itemFilterKey(item));
+                      return next;
+                    });
+                  }}
+                >
+                  {isSearchingItems ? 'Clear Shown' : 'Clear Checked'}
+                </button>
+              </div>
+            </div>
+            <div className="modal-list">
+              {visibleModalItems.length === 0 && (
+                <div className="empty-pane-note">No {itemLabel.toLowerCase()} match "{itemFilterModalSearch.trim()}".</div>
+              )}
+              {visibleModalItems.map((item) => {
+                const key = itemFilterKey(item);
+                const checked = draftItemFilterKeys.has(key);
+                return (
+                  <button
+                    key={key}
+                    className={`modal-list-row ${checked ? 'selected-row' : ''}`}
+                    onClick={() => {
+                      setDraftItemFilterKeys((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(key)) next.delete(key);
+                        else next.add(key);
+                        return next;
+                      });
+                    }}
+                  >
+                    <span className="row-gap">
+                      <span className={`check-box-pill ${checked ? 'checked' : ''}`}>
+                        {checked && <Check size={12} />}
+                      </span>
+                      <span>{item.title}</span>
+                    </span>
+                    <span className="muted small">{item.categoryName}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="filter-modal-footer">
+              <button
+                className="btn btn-sm"
+                onClick={() => {
+                  setItemFilterByKind((prev) => ({
+                    ...prev,
+                    [itemFilterModalKind]: { mode: 'include', keys: [] }
+                  }));
+                  setItemFilterModalKind(null);
+                }}
+              >
+                Show All
+              </button>
+              <button
+                className="btn btn-sm btn-primary"
+                onClick={() => {
+                  setItemFilterByKind((prev) => ({
+                    ...prev,
+                    [itemFilterModalKind]: {
+                      mode: draftItemFilterMode,
+                      keys: Array.from(draftItemFilterKeys)
+                    }
+                  }));
+                  setItemFilterModalKind(null);
                 }}
               >
                 Apply Filter
